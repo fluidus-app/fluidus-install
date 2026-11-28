@@ -21,11 +21,11 @@ fi
 
 pip install --upgrade pip setuptools wheel
 pip install --upgrade textual
-pip install --upgrade --no-deps lanmess
+pip install --upgrade --no-deps fluidus
 
 if command -v lanmess >/dev/null 2>&1; then
-    lanmess --version
+    fluidus --version
 else
-    echo "Installation finished, but 'lanmess' command was not found in PATH."
+    echo "Installation finished, but 'fluidus' command was not found in PATH."
     echo "You may need to restart Termux or run: hash -r"
 fi

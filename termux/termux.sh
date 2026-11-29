@@ -6,23 +6,15 @@ APP_PKG="fluidus"
 APP_CMD="fluidus"
 MIN_PY_NUM=309
 PKG_CORE="python python-pip python-cryptography"
-PKG_BUILD="clang make pkg-config binutils libffi openssl"
-PKG_RUST="rust"
 APT_OPTS="-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 BASE_FLAGS="--disable-pip-version-check --no-input --progress-bar off"
 
-ASSUME_YES=0
-NO_COLOR_FLAG=0
-FORCE_VENV=0
-DO_UNINSTALL=0
-SKIP_UPGRADE=0
 TTY_OK=0
 ANSI_OK=0
 UTF8=0
 KEEP_LOG=0
 WAKE=0
 OLD_TERMUX=0
-BUILD_TOOLS_DONE=0
 FREE_MB=0
 COLS=60
 NOTE_W=54
@@ -40,7 +32,6 @@ TERMUX_VER=""
 SRC_NAME=""
 ARCH=""
 ANDROID_VER=""
-API_LEVEL=""
 SF=""
 ESC=""
 RST=""
@@ -66,34 +57,6 @@ SYM_DONE=""
 BOX_TOP=""
 BOX_SIDE=""
 BOX_BOT=""
-
-usage() {
-    cat <<EOF
-Usage: sh install-fluidus-termux.sh [options]
-
-Options:
-  -y, --yes        Answer every question with its safe default
-  --venv           Always use a private virtual environment
-  --no-upgrade     Skip the full "pkg upgrade" step
-  --uninstall      Remove $APP_NAME from Termux
-  --no-color       Turn off colours
-  -h, --help       Show this help
-EOF
-}
-
-parse_args() {
-    for pa_arg in "$@"; do
-        case $pa_arg in
-            -y|--yes) ASSUME_YES=1 ;;
-            --venv) FORCE_VENV=1 ;;
-            --no-upgrade) SKIP_UPGRADE=1 ;;
-            --uninstall) DO_UNINSTALL=1 ;;
-            --no-color|--no-colour) NO_COLOR_FLAG=1 ;;
-            -h|--help) usage; exit 0 ;;
-            *) printf 'Unknown option: %s\n\n' "$pa_arg" >&2; usage >&2; exit 2 ;;
-        esac
-    done
-}
 
 detect_cols() {
     COLS=""
@@ -124,7 +87,7 @@ setup_ui() {
         CLR="${ESC}[2K"
         HIDE_CUR="${ESC}[?25l"
         SHOW_CUR="${ESC}[?25h"
-        if [ -z "${NO_COLOR:-}" ] && [ "$NO_COLOR_FLAG" = "0" ]; then
+        if [ -z "${NO_COLOR:-}" ]; then
             RST="${ESC}[0m"
             BOLD="${ESC}[1m"
             DIM="${ESC}[2m"
@@ -199,7 +162,7 @@ cleanup() {
 on_signal() {
     cleanup
     printf '\n'
-    err "Cancelled. Run me again any time."
+    err "Cancelled. Run the installer again any time."
     exit 130
 }
 
@@ -308,7 +271,7 @@ EOF
 ask_yn() {
     ay_prompt=$1
     ay_default=${2:-y}
-    if [ "$ASSUME_YES" = "1" ] || [ "$TTY_OK" != "1" ]; then
+    if [ "$TTY_OK" != "1" ]; then
         [ "$ay_default" = "y" ]
         return $?
     fi
@@ -329,22 +292,12 @@ ask_yn() {
     done
 }
 
-consent() {
-    if [ "$ASSUME_YES" != "1" ] && [ "$TTY_OK" != "1" ]; then
-        err "$1"
-        say "This run is not interactive."
-        say "Start it in Termux, or add --yes."
-        return 1
-    fi
-    ask_yn "$2" y
-}
-
 ask_choice() {
     ac_prompt=$1
     ac_default=$2
     ac_max=$3
     CHOICE=$ac_default
-    if [ "$ASSUME_YES" = "1" ] || [ "$TTY_OK" != "1" ]; then
+    if [ "$TTY_OK" != "1" ]; then
         return 0
     fi
     while :; do
@@ -364,6 +317,14 @@ ask_choice() {
         esac
         printf '    %sType a number from 1 to %s.%s\n' "$YELLOW" "$ac_max" "$RST"
     done
+}
+
+press_enter() {
+    if [ "$TTY_OK" != "1" ]; then
+        return 0
+    fi
+    printf '  %sPress Enter to continue...%s' "$GRAY" "$RST"
+    IFS= read -r _ < /dev/tty || :
 }
 
 spin_frame() {
@@ -490,7 +451,6 @@ detect_system() {
         ARCH="unknown"
     fi
     ANDROID_VER=$(getprop ro.build.version.release 2>/dev/null)
-    API_LEVEL=$(getprop ro.build.version.sdk 2>/dev/null)
     FREE_MB=$(free_mb)
     case $TERMUX_VER in
         0.[0-9].*|0.[0-9][0-9].*|0.10[0-9]*|0.11[0-7]*) OLD_TERMUX=1 ;;
@@ -515,38 +475,43 @@ show_system() {
     if [ "$OLD_TERMUX" = "1" ]; then
         note_begin "Your Termux is outdated"
         note_line "Old Termux versions (like the former Google Play app) can no longer download packages."
-        note_line "Install the current Termux from F-Droid or from the official GitHub releases, then run this again."
+        note_line "Install the current Termux from F-Droid or the official GitHub releases, then run this installer again."
         note_end
-        if [ "$ASSUME_YES" != "1" ] && ! ask_yn "Continue anyway?" n; then
+        if ! ask_yn "Continue anyway?" n; then
             say "No changes were made."
-            exit 0
+            return 1
         fi
     fi
     if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 400 ]; then
-        warn "Only $(fmt_mb "$FREE_MB") free. Installing needs about 400 MB."
-        if [ "$ASSUME_YES" != "1" ] && ! ask_yn "Continue anyway?" n; then
-            say "Free some space and run me again."
-            exit 0
+        warn "Only $(fmt_mb "$FREE_MB") free. Installing needs about 300 MB."
+        if ! ask_yn "Continue anyway?" n; then
+            say "Free some space and try again."
+            return 1
         fi
     fi
+    return 0
 }
 
 show_plan() {
-    note_begin "What this installer will do"
-    note_line "1. Update Termux packages (pkg)"
-    note_line "2. Install python, pip and cryptography with pkg - ready-made, no slow compiling"
-    note_line "3. Install textual and $APP_PKG with pip, in a private environment if Termux requires it"
-    note_line "4. Check that the $APP_CMD command works"
+    note_begin "What the installer will do"
+    note_line "1. Refresh Termux package lists and update packages"
+    note_line "2. Install python, pip and cryptography from pkg (all prebuilt, no compiling)"
+    note_line "3. Install argon2-cffi, textual and $APP_PKG with pip"
+    note_line "4. Verify that the $APP_CMD command works"
     note_line ""
-    note_line "Every step is shown while it happens. Press Ctrl+C at any time to stop."
+    note_line "Every step is shown while it runs. Press Ctrl+C at any time to stop."
     note_end
     if ! ask_yn "Ready to start?" y; then
         say "No changes were made."
-        exit 0
+        return 1
     fi
+    return 0
 }
 
 acquire_wakelock() {
+    if [ "$WAKE" = "1" ]; then
+        return 0
+    fi
     if command -v termux-wake-lock >/dev/null 2>&1; then
         if termux-wake-lock >/dev/null 2>&1; then
             WAKE=1
@@ -597,7 +562,7 @@ explain_lock() {
     show_log
     note_begin "Another package job is running"
     note_line "Termux allows only one pkg or apt job at a time."
-    note_line "Close other Termux sessions, wait a minute, then run this installer again."
+    note_line "Close other Termux sessions, wait a minute, then try again."
     note_end
 }
 
@@ -608,8 +573,8 @@ recover_mirror() {
     note_line "Termux has a small tool for picking a different mirror:"
     note_cmd "termux-change-repo"
     note_end
-    if [ "$ASSUME_YES" = "1" ] || [ "$TTY_OK" != "1" ]; then
-        say "Run termux-change-repo yourself, then start me again."
+    if [ "$TTY_OK" != "1" ]; then
+        say "Run termux-change-repo yourself, then try again."
         return 1
     fi
     if ! command -v termux-change-repo >/dev/null 2>&1; then
@@ -645,10 +610,6 @@ update_lists() {
 }
 
 upgrade_all() {
-    if [ "$SKIP_UPGRADE" = "1" ]; then
-        info "Skipping the full upgrade (--no-upgrade)"
-        return 0
-    fi
     note_begin "Why update everything first?"
     note_line "Termux is a rolling distribution. Python modules such as cryptography are built for one exact Python version."
     note_line "If Python is old but cryptography is new, imports break. A full upgrade keeps them matched."
@@ -704,6 +665,10 @@ have_module() {
     "$1" -c "import $2" >/dev/null 2>&1
 }
 
+module_ver() {
+    "$1" -c "import importlib.metadata as m; print(m.version('$2'))" 2>/dev/null
+}
+
 install_core() {
     if run_step "Installing python, pip, cryptography" pkg_install $PKG_CORE; then
         return 0
@@ -729,10 +694,10 @@ install_argon_pkg() {
         if run_step "Installing python-argon2-cffi" pkg_install python-argon2-cffi; then
             return 0
         fi
-        warn "That package failed. pip will build argon2-cffi later."
+        warn "That package failed. pip will handle it."
         return 0
     fi
-    info "No argon2 pkg. pip builds it later."
+    info "argon2-cffi is not a Termux package. pip will install it."
     return 0
 }
 
@@ -756,7 +721,7 @@ stage_packages() {
     fi
     ok "Python $(py_ver "$PY") and pip are ready"
     if have_module "$PY" cryptography; then
-        ok "cryptography is ready (from pkg)"
+        ok "cryptography is ready"
     else
         warn "cryptography is not importable yet"
     fi
@@ -805,12 +770,6 @@ choose_mode() {
     if [ -n "${VIRTUAL_ENV:-}" ]; then
         info "Active venv ignored. Using Termux Python."
     fi
-    if [ "$FORCE_VENV" = "1" ]; then
-        MODE="venv"
-        apply_mode
-        info "Using a private venv (--venv)."
-        return 0
-    fi
     if is_externally_managed; then
         teach_pep668
         printf '  %s1)%s %sVirtual environment%s %s(recommended)%s\n' "$GREEN" "$RST" "$BOLD" "$RST" "$GREEN" "$RST"
@@ -820,9 +779,6 @@ choose_mode() {
         printf '       %spkg upgrades may clash with it%s\n' "$GRAY" "$RST"
         printf '  %s3)%s Cancel\n\n' "$RED" "$RST"
         ask_choice "Your choice" 1 3
-        if [ "$ASSUME_YES" = "1" ] || [ "$TTY_OK" != "1" ]; then
-            info "Option 1 chosen automatically."
-        fi
         case $CHOICE in
             2)
                 warn "This bypasses a safety feature."
@@ -835,7 +791,7 @@ choose_mode() {
                 ;;
             3)
                 say "No changes were made."
-                exit 0
+                return 1
                 ;;
             *)
                 MODE="venv"
@@ -914,60 +870,17 @@ prepare_target() {
     make_venv
 }
 
-set_build_env() {
-    if [ -n "$API_LEVEL" ]; then
-        ANDROID_API_LEVEL=$API_LEVEL
-        export ANDROID_API_LEVEL
-    fi
-}
-
-install_build_tools() {
-    if [ "$BUILD_TOOLS_DONE" = "1" ]; then
-        return 0
-    fi
-    if [ "$FREE_MB" -gt 0 ] && [ "$FREE_MB" -lt 800 ]; then
-        warn "Low storage: $(fmt_mb "$FREE_MB") free. Build tools need ~500 MB."
-    fi
-    ib_list=$PKG_BUILD
-    if pkg_has python-cffi; then
-        ib_list="$ib_list python-cffi"
-    fi
-    if ! run_step "Installing compiler tools" pkg_install $ib_list; then
-        show_log
-        return 1
-    fi
-    set_build_env
-    BUILD_TOOLS_DONE=1
-    return 0
-}
-
-teach_build_argon() {
-    note_begin "Building argon2-cffi"
-    note_line "Termux has no ready-made package for argon2-cffi, so pip must compile it on your phone."
-    note_line "That needs a C compiler and a few libraries (clang, make, libffi, openssl): about 300-500 MB."
-    note_line "It takes 1-5 minutes. If Android closes Termux meanwhile, just run this installer again."
-    note_end
-}
-
-teach_build_crypto() {
-    note_begin "cryptography must be compiled"
-    note_line "The ready-made Termux package could not be used, so pip has to build cryptography with Rust."
-    note_line "This is slow (10-30 minutes) and needs about 1 GB of free space."
-    note_end
-}
-
 explain_pip_failure() {
     show_log
     if looks_like_network_error; then
         printf '\n'
         warn "This looks like a network problem."
         say "Check your connection and try again."
-    elif grep -qiE 'fatal error: .*file not found|Failed building wheel|command .*clang.* failed|ffi\.h' "$LOG" 2>/dev/null; then
+    elif grep -qiE 'subprocess-exited|Failed building wheel|No module named' "$LOG" 2>/dev/null; then
         printf '\n'
-        warn "A native library failed to build."
+        warn "pip could not install a package."
         say "Try: pkg upgrade"
-        say "Then: pkg install clang make libffi openssl"
-        say "and run this installer again."
+        say "Then run the installer again."
     elif grep -qiE 'No matching distribution|Could not find a version|requires a different Python' "$LOG" 2>/dev/null; then
         printf '\n'
         warn "pip found no version that fits your Python."
@@ -980,18 +893,11 @@ explain_pip_failure() {
 
 ensure_crypto() {
     if have_module "$PIP_PY" cryptography; then
-        ok "cryptography: ready (from pkg)"
+        ok "cryptography: ready"
         return 0
     fi
-    warn "cryptography is not available from pkg."
-    teach_build_crypto
-    consent "Compiling cryptography is required." "Build cryptography with pip?" || return 1
-    install_build_tools || return 1
-    if ! run_step "Installing rust" pkg_install $PKG_RUST; then
-        show_log
-        return 1
-    fi
-    if run_step "Building cryptography (slow)" pip_install --upgrade cryptography; then
+    warn "cryptography is not available. Trying pip."
+    if run_step "Installing cryptography with pip" pip_install --upgrade cryptography; then
         return 0
     fi
     explain_pip_failure
@@ -1003,10 +909,7 @@ ensure_argon() {
         ok "argon2-cffi: ready"
         return 0
     fi
-    teach_build_argon
-    consent "Compiling argon2-cffi is required." "Install tools and compile?" || return 1
-    install_build_tools || return 1
-    if run_step "Building argon2-cffi (few minutes)" pip_install --upgrade argon2-cffi; then
+    if run_step "Installing argon2-cffi with pip" pip_install --upgrade argon2-cffi; then
         return 0
     fi
     explain_pip_failure
@@ -1059,18 +962,15 @@ locate_cmd() {
 verify_install() {
     section "Verifying the installation"
     if "$PIP_PY" -c 'import cryptography, argon2, textual' >/dev/null 2>&1; then
-        ok "cryptography, argon2, textual load"
+        ok "cryptography, argon2 and textual load"
     else
         warn "A library could not be loaded"
         "$PIP_PY" -c 'import cryptography, argon2, textual' 2>&1 | tail -n 3 | cut -c1-$((COLS - 6)) | sed 's/^/    /'
     fi
-    "$PIP_PY" -c 'import importlib.metadata as m
-for n in ("cryptography", "argon2-cffi", "textual", "fluidus"):
-    try:
-        print(n, m.version(n))
-    except Exception:
-        print(n, "not found")' 2>/dev/null | while read -r vn vv; do
-        printf '    %s%-13s%s %s\n' "$GRAY" "$vn" "$RST" "$vv"
+    for pkg in cryptography argon2-cffi textual fluidus; do
+        v=$(module_ver "$PIP_PY" "$pkg")
+        [ -z "$v" ] && v="not found"
+        printf '    %s%-14s%s %s\n' "$GRAY" "$pkg" "$RST" "$v"
     done
     if locate_cmd; then
         ok "Command: $(short "$CMD_PATH")"
@@ -1099,14 +999,79 @@ finish() {
     note_cmd "$APP_CMD"
     note_line "Check the version:"
     note_cmd "$APP_CMD --version"
-    note_line "Update later: run this installer again."
-    note_line "Remove it: run this installer with --uninstall."
+    note_line "Update or repair: pick Install in the menu again."
+    note_line "Remove it: pick Uninstall in the menu."
     if [ "$MODE" = "venv" ]; then
         note_line "Installed in: $(short "$VENV_DIR")"
     fi
     note_line ""
     note_line "If you see 'command not found', run hash -r or restart Termux."
     note_end
+}
+
+do_status() {
+    section "Installation status"
+    if [ -n "$SRC_NAME" ]; then
+        ok "Termux $TERMUX_VER ($SRC_NAME)"
+    else
+        ok "Termux $TERMUX_VER"
+    fi
+    if [ -n "$ANDROID_VER" ]; then
+        ok "Android $ANDROID_VER, $ARCH"
+    else
+        ok "Architecture: $ARCH"
+    fi
+    if [ "$FREE_MB" -gt 0 ]; then
+        ok "Free storage: $(fmt_mb "$FREE_MB")"
+    fi
+    printf '\n'
+    st_py=""
+    if [ -f "$VENV_DIR/pyvenv.cfg" ]; then
+        ok "Private environment: $(short "$VENV_DIR")"
+        if [ -x "$VENV_DIR/bin/python" ]; then
+            st_py="$VENV_DIR/bin/python"
+        fi
+    else
+        info "No private environment"
+    fi
+    if find_python; then
+        ok "System Python: $(py_ver "$PY")"
+        if [ -z "$st_py" ]; then
+            st_py="$PY"
+        fi
+    else
+        warn "System Python not found"
+    fi
+    printf '\n'
+    if [ -n "$st_py" ] && [ -x "$st_py" ]; then
+        printf '  %sPackages in %s:%s\n' "$BOLD" "$(short "$st_py")" "$RST"
+        for pkg in cryptography argon2-cffi textual fluidus; do
+            v=$(module_ver "$st_py" "$pkg")
+            if [ -z "$v" ]; then
+                printf '    %s%-14s%s %snot installed%s\n' "$GRAY" "$pkg" "$RST" "$RED" "$RST"
+            else
+                printf '    %s%-14s%s %s\n' "$GRAY" "$pkg" "$RST" "$v"
+            fi
+        done
+    fi
+    printf '\n'
+    if locate_cmd; then
+        ok "Command: $(short "$CMD_PATH")"
+    else
+        warn "$APP_CMD command not found"
+    fi
+}
+
+do_install() {
+    show_system || return 0
+    show_plan || return 0
+    acquire_wakelock
+    stage_packages || die "Setup stopped. See the messages above."
+    choose_mode || return 0
+    prepare_target || die "Could not prepare the environment."
+    install_python_packages || die "Installation did not finish."
+    verify_install
+    finish
 }
 
 do_uninstall() {
@@ -1146,14 +1111,42 @@ do_uninstall() {
     fi
     printf '\n'
     info "Left in place: python, python-cryptography and textual."
-    say "To remove the pkg ones too:"
+    say "To remove them as well:"
     say "  pkg uninstall python-cryptography"
     ok "Done."
-    return 0
+}
+
+main_menu() {
+    while :; do
+        section "Main Menu"
+        printf '  %s1)%s Install %s %s(recommended)%s\n' "$GREEN" "$RST" "$APP_NAME" "$GRAY" "$RST"
+        printf '  %s2)%s Uninstall %s\n' "$YELLOW" "$RST" "$APP_NAME"
+        printf '  %s3)%s Show installation status\n' "$BLUE" "$RST"
+        printf '  %s4)%s Exit\n' "$RED" "$RST"
+        printf '\n'
+        ask_choice "Your choice" 1 4
+        case $CHOICE in
+            1)
+                do_install
+                press_enter
+                ;;
+            2)
+                do_uninstall
+                press_enter
+                ;;
+            3)
+                do_status
+                press_enter
+                ;;
+            4)
+                info "Bye."
+                exit 0
+                ;;
+        esac
+    done
 }
 
 main() {
-    parse_args "$@"
     setup_ui
     detect_cols
     trap cleanup EXIT
@@ -1163,20 +1156,12 @@ main() {
     init_log
     banner
     init_paths
-    if [ "$DO_UNINSTALL" = "1" ]; then
-        do_uninstall
-        exit 0
-    fi
     detect_system
-    show_system
-    show_plan
-    acquire_wakelock
-    stage_packages || die "Setup stopped. See the messages above."
-    choose_mode
-    prepare_target || die "Could not prepare the environment."
-    install_python_packages || die "Installation did not finish."
-    verify_install
-    finish
+    if [ "$TTY_OK" != "1" ]; then
+        do_install
+        exit $?
+    fi
+    main_menu
 }
 
-main "$@"
+main

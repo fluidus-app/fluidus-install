@@ -8,10 +8,6 @@ MIN_PY_MAJOR=3
 MIN_PY_MINOR=8
 BASE_FLAGS="--disable-pip-version-check --no-input --progress-bar off"
 
-ASSUME_YES=0
-NO_COLOR_FLAG=0
-FORCE_VENV=0
-DO_UNINSTALL=0
 TTY_OK=0
 ANSI_OK=0
 UTF8=0
@@ -70,32 +66,6 @@ BOX_BOT=""
 PIP_ROOT_USER_ACTION=ignore
 export PIP_ROOT_USER_ACTION
 
-usage() {
-    cat <<EOF
-Usage: sh install-fluidus.sh [options]
-
-Options:
-  -y, --yes       Answer every question with its safe default (no prompts)
-  --venv          Always install into a private virtual environment
-  --uninstall     Remove $APP_NAME from this system
-  --no-color      Turn off colours
-  -h, --help      Show this help
-EOF
-}
-
-parse_args() {
-    for pa_arg in "$@"; do
-        case $pa_arg in
-            -y|--yes) ASSUME_YES=1 ;;
-            --venv) FORCE_VENV=1 ;;
-            --uninstall) DO_UNINSTALL=1 ;;
-            --no-color|--no-colour) NO_COLOR_FLAG=1 ;;
-            -h|--help) usage; exit 0 ;;
-            *) printf 'Unknown option: %s\n\n' "$pa_arg" >&2; usage >&2; exit 2 ;;
-        esac
-    done
-}
-
 setup_ui() {
     ESC=$(printf '\033')
     if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
@@ -108,7 +78,7 @@ setup_ui() {
         CLR="${ESC}[2K"
         HIDE_CUR="${ESC}[?25l"
         SHOW_CUR="${ESC}[?25h"
-        if [ -z "${NO_COLOR:-}" ] && [ "$NO_COLOR_FLAG" = "0" ]; then
+        if [ -z "${NO_COLOR:-}" ]; then
             RST="${ESC}[0m"
             BOLD="${ESC}[1m"
             DIM="${ESC}[2m"
@@ -248,7 +218,7 @@ EOF
 ask_yn() {
     ay_prompt=$1
     ay_default=${2:-y}
-    if [ "$ASSUME_YES" = "1" ] || [ "$TTY_OK" != "1" ]; then
+    if [ "$TTY_OK" != "1" ]; then
         [ "$ay_default" = "y" ]
         return $?
     fi
@@ -274,7 +244,7 @@ ask_choice() {
     ac_default=$2
     ac_max=$3
     CHOICE=$ac_default
-    if [ "$ASSUME_YES" = "1" ] || [ "$TTY_OK" != "1" ]; then
+    if [ "$TTY_OK" != "1" ]; then
         return 0
     fi
     while :; do
@@ -294,6 +264,14 @@ ask_choice() {
         esac
         printf '    %sPlease type a number from 1 to %s.%s\n' "$YELLOW" "$ac_max" "$RST"
     done
+}
+
+press_enter() {
+    if [ "$TTY_OK" != "1" ]; then
+        return 0
+    fi
+    printf '  %sPress Enter to continue...%s' "$GRAY" "$RST"
+    IFS= read -r _ < /dev/tty || :
 }
 
 spin_frame() {
@@ -642,8 +620,9 @@ show_plan() {
     note_end
     if ! ask_yn "Ready to start?" y; then
         say "No changes were made."
-        exit 0
+        return 1
     fi
+    return 0
 }
 
 install_base() {
@@ -774,12 +753,6 @@ choose_mode() {
         info "A virtual environment is active ($VIRTUAL_ENV) - installing into it."
         return 0
     fi
-    if [ "$FORCE_VENV" = "1" ]; then
-        MODE="venv"
-        apply_mode
-        info "Using a private virtual environment, as requested."
-        return 0
-    fi
     if is_externally_managed; then
         teach_pep668
         printf '  %s1)%s %sVirtual environment%s %s(recommended)%s\n' "$GREEN" "$RST" "$BOLD" "$RST" "$GREEN" "$RST"
@@ -801,7 +774,7 @@ choose_mode() {
                 ;;
             3)
                 say "No changes were made."
-                exit 0
+                return 1
                 ;;
             *)
                 MODE="venv"
@@ -1072,14 +1045,93 @@ finish() {
     note_begin "How to use it"
     note_line "Start it:        ${BOLD}$APP_CMD${RST}"
     note_line "Check version:   ${BOLD}$APP_CMD --version${RST}"
-    note_line "Update later:    run this installer again"
-    note_line "Remove it:       run this installer with ${BOLD}--uninstall${RST}"
+    note_line "Update or repair: pick Install in the menu again."
+    note_line "Remove it:       pick Uninstall in the menu."
     if [ "$MODE" = "venv" ]; then
         note_line "Installed in:    $VENV_DIR"
     fi
     note_end
     if [ "$PATH_OK" != "1" ]; then
         warn "Open a new terminal window (or run: exec \$SHELL) so the updated PATH is used."
+    fi
+}
+
+do_install() {
+    PATH_OK=1
+    REFRESHED=0
+    BUILD_TRIED=0
+    show_plan || return 0
+    ensure_base || die "Setup stopped: Python and pip are required."
+    check_network
+    choose_mode || return 0
+    prepare_target || die "Could not prepare the virtual environment."
+    install_packages || die "The installation did not finish. See the messages above."
+    verify_install
+    path_setup
+    finish
+}
+
+do_status() {
+    section "Installation status"
+    if [ -n "$DISTRO" ]; then
+        ok "Distribution: $DISTRO ($ARCH)"
+    else
+        info "Distribution: unknown"
+    fi
+    if [ -n "$PM" ]; then
+        ok "Package manager: $PM"
+    else
+        warn "No supported package manager found"
+    fi
+    printf '\n'
+    st_py=""
+    if [ -f "$VENV_DIR/pyvenv.cfg" ]; then
+        ok "Private environment: $VENV_DIR"
+        if [ -x "$VENV_DIR/bin/python" ]; then
+            st_py="$VENV_DIR/bin/python"
+        fi
+    else
+        info "No private environment"
+    fi
+    if find_python; then
+        ok "System Python: $(py_ver "$PY") at $PY"
+        if [ -z "$st_py" ]; then
+            st_py="$PY"
+        fi
+    else
+        warn "System Python not found"
+    fi
+    printf '\n'
+    if [ -n "$st_py" ] && [ -x "$st_py" ]; then
+        printf '  %sPackages in %s:%s\n' "$BOLD" "$st_py" "$RST"
+        "$st_py" -c 'import importlib.metadata as m
+for n in ("cryptography", "argon2-cffi", "textual", "fluidus"):
+    try:
+        print(n, m.version(n))
+    except Exception:
+        print(n)' 2>/dev/null | while read -r vn vv; do
+            if [ -z "$vv" ]; then
+                printf '    %s%-14s%s %snot installed%s\n' "$GRAY" "$vn" "$RST" "$RED" "$RST"
+            else
+                printf '    %s%-14s%s %s\n' "$GRAY" "$vn" "$RST" "$vv"
+            fi
+        done
+    fi
+    printf '\n'
+    st_cmd=""
+    for st_p in "$HOME/.local/bin/$APP_CMD" "/usr/local/bin/$APP_CMD" "/usr/bin/$APP_CMD"; do
+        if [ -n "$st_p" ] && [ -x "$st_p" ]; then
+            st_cmd=$st_p
+            break
+        fi
+    done
+    if [ -z "$st_cmd" ]; then
+        st_cmd=$(command -v "$APP_CMD" 2>/dev/null)
+    fi
+    if [ -n "$st_cmd" ] && [ -x "$st_cmd" ]; then
+        ok "Command: $st_cmd"
+    else
+        warn "$APP_CMD command not found"
     fi
 }
 
@@ -1125,8 +1177,37 @@ do_uninstall() {
     return 0
 }
 
+main_menu() {
+    while :; do
+        section "Main Menu"
+        printf '  %s1)%s Install %s %s(recommended)%s\n' "$GREEN" "$RST" "$APP_NAME" "$GRAY" "$RST"
+        printf '  %s2)%s Uninstall %s\n' "$YELLOW" "$RST" "$APP_NAME"
+        printf '  %s3)%s Show installation status\n' "$BLUE" "$RST"
+        printf '  %s4)%s Exit\n' "$RED" "$RST"
+        printf '\n'
+        ask_choice "Your choice" 1 4
+        case $CHOICE in
+            1)
+                do_install
+                press_enter
+                ;;
+            2)
+                do_uninstall
+                press_enter
+                ;;
+            3)
+                do_status
+                press_enter
+                ;;
+            4)
+                info "Bye."
+                exit 0
+                ;;
+        esac
+    done
+}
+
 main() {
-    parse_args "$@"
     setup_ui
     trap cleanup EXIT
     trap on_signal INT TERM HUP
@@ -1136,20 +1217,12 @@ main() {
     banner
     detect_priv
     init_paths
-    if [ "$DO_UNINSTALL" = "1" ]; then
-        do_uninstall
-        exit 0
-    fi
     detect_system
-    show_plan
-    ensure_base || die "Setup stopped: Python and pip are required."
-    check_network
-    choose_mode
-    prepare_target || die "Could not prepare the virtual environment."
-    install_packages || die "The installation did not finish. See the messages above."
-    verify_install
-    path_setup
-    finish
+    if [ "$TTY_OK" != "1" ]; then
+        do_install
+        exit $?
+    fi
+    main_menu
 }
 
-main "$@"
+main
